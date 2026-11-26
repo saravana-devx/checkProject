@@ -1,0 +1,76 @@
+VAULTLY - QUICK READ
+====================
+
+WHAT IT IS
+  A self-hosted secrets manager (a small Infisical / Doppler / HashiCorp Vault).
+  Teams store API keys, passwords and .env files in one place, encrypted, with
+  access control and a full audit trail. Apps and CI fetch them with a token.
+
+  Two projects work together:
+    vaultly                  the product: Go API + React dashboard   (github.com/saravana-devx/vaultly)
+    Distributed-rate-limiter a separate Go service that makes every rate-limit
+                             decision for Vaultly (github.com/saravana-devx/Distributed-rate-limiter)
+
+START / STOP
+  cd /projects/vaultly
+  docker compose up -d --build     start everything (first build takes a few minutes)
+  docker compose ps                see that all 10 containers are "healthy"
+  docker compose down              stop (your data is kept in Docker volumes)
+  docker compose logs -f backend   watch the API logs
+
+OPEN IN THE BROWSER
+  http://localhost:3000   the app (landing page, sign in, dashboard)
+  http://localhost:3000/docs   in-app documentation
+  http://localhost:8025   Mailpit: every email the app sends (invites) lands here
+  http://localhost:8080   the API   (GET /healthz)
+  http://localhost:8200   OpenBao UI (the key service)
+
+  Sign in with the account you used on the original machine - the database was
+  copied across, so users, projects and secrets are the same.
+
+THE 10 CONTAINERS
+  frontend            React app served by nginx, proxies /api to the backend
+  backend             Go API (auth, secrets, audit, webhooks, backups)
+  postgres            main database (names, emails, keys are encrypted at the field level)
+  redis               cache + the sliding-window rate-limit counters
+  kafka               audit events: the API publishes, a worker writes them to Postgres
+  openbao             key service: holds the ROOT key that wraps every project key
+  openbao-bootstrap   initialises + unseals OpenBao, issues the app its token
+  ratelimiter         Distributed-rate-limiter (internal only, no published port)
+  ratelimiter-db      that service's Postgres (clients / policies)
+  mailpit             catches outgoing email in dev
+
+HOW A SECRET IS PROTECTED
+  OpenBao root key -> wraps a random key per project -> that key encrypts each
+  value with AES-256-GCM. Only ciphertext and wrapped keys reach the database.
+  Emails and names are encrypted too (with a blind index so login still works).
+  If the OpenBao volumes are lost, every secret becomes unreadable - that is
+  why the bundle contains them.
+
+HOW THE TWO PROJECTS TALK
+  Backend -> POST http://ratelimiter:8080/api/v1/check  (header X-API-Key)
+  For each (limit, window) the backend registers a client "vaultly-<limit>-<secs>"
+  once, caches its key, then asks "allowed?" per request. If the limiter is down
+  the backend falls back to an in-process limiter, so the app keeps working.
+
+THINGS WORTH SHOWING A FRIEND
+  1. Create a project -> add secrets in dev / staging / production
+  2. Reveal / copy a value, edit it, roll back to an older version
+  3. Create a service token, then fetch secrets with curl (see /docs)
+  4. Invite a member (open Mailpit for the email), set per-environment roles
+  5. Audit log page (events flow through Kafka)
+  6. Light / dark theme toggle, Ctrl/Cmd+K command palette
+
+TECH STACK
+  Go 1.26 (Gin, pgx) | React 18 + TypeScript + Vite | PostgreSQL 16 | Redis 7
+  Kafka 3.8 | OpenBao 2.7 | Docker Compose
+
+IF SOMETHING GOES WRONG
+  Port already in use     stop whatever uses 3000/8080/5432/6379/8200/8025/9094
+  Not healthy yet         wait 1-2 min, then:  docker compose ps
+  See why a container fails   docker compose logs <name>     (e.g. backend)
+  Start again from scratch    ./vaultly-setup.sh --reset     (wipes and re-imports the copied data)
+
+MORE DETAIL
+  /projects/vaultly/docs/00_INDEX.txt lists 17 design / ops documents.
+  Start with 01_PROJECT_OVERVIEW.txt and 16_HOW_IT_WORKS_FLOWCHARTS.txt.
